@@ -1,0 +1,3 @@
+# Runtime artifacts are local evidence. Keep the policy, never overwrite old runs.
+*
+!.gitignore

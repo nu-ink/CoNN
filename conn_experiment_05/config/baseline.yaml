@@ -1,0 +1,31 @@
+experiment:
+  id: CONN-005-002
+  name: svd_reference_baseline
+  version: 1
+runtime:
+  device: cpu
+  dtype: float64
+  deterministic: true
+  threads: 1
+  training: false
+  seed: 42  # Recorded for compatibility; fixtures and decoder do not use RNG.
+svd:
+  full_matrices: false
+matrix_shapes:
+  - [2, 2]
+  - [4, 4]
+  - [8, 8]
+  - [16, 16]
+  - [32, 32]
+  - [64, 64]
+  - [128, 128]
+  - [32, 64]
+  - [64, 32]
+retention:
+  rank_fractions: [0.00, 0.01, 0.05, 0.10, 0.20, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 1.00]
+functional_error_thresholds: [0.001, 0.01, 0.05, 0.10]
+output:
+  csv: true
+  json: true
+  markdown: true
+  plots: true
