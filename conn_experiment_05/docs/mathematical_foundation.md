@@ -49,9 +49,15 @@ No guarantee is made for arbitrary magnitudes near float64 overflow/underflow.
 
 Functional recovery defines f(x)=Ax. Inputs are columns of X. Per-input absolute
 error is ||Ax-Akx||2. Aggregate relative error is ||AX-AkX||F/||AX||F.
-If the denominator and measured error are both exactly zero, relative error is zero
-by explicit convention. If only the denominator is zero, relative error is undefined.
-An empty input population is unevaluated and never satisfies a threshold.
+For functional measurement schema 2, every zero-reference relative ratio is undefined,
+including exact absolute recovery. This explicitly replaces schema 1's zero-valued
+0/0 convention for functional metrics; matrix-level relative Frobenius semantics are
+unchanged. Positive references at or below tau_ref=64*eps64*max(m,n)*||A||F*||X||F
+retain a raw ratio but no validated ratio. Only references strictly above tau_ref are
+eligible for relative thresholds. An empty population is unevaluated and never qualifies.
+See [the policy review](relative_error_stability.md) for arithmetic bounds, weak-signal
+limitations, numerical range handling, and the distinction between a screening policy
+and a proof of zero information.
 
 For standard-basis X=I, aggregate relative functional error equals relative Frobenius
 error. For unit-norm inputs, sup ||(A-Ak)x||2 = ||A-Ak||2. These equalities do not

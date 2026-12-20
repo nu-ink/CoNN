@@ -36,7 +36,7 @@ def test_repeat_execution_preserves_config_and_isolates_results(tmp_path):
         assert first.joinpath(name).read_bytes() == second.joinpath(name).read_bytes()
     assert torch.equal(before_rng, torch.get_rng_state())
     assert torch.get_num_threads() == before_threads
-    assert verify_artifacts(first) == verify_artifacts(second) == 9
+    assert verify_artifacts(first) == verify_artifacts(second) == 10  # Added stability breakdown artifact.
     manifest = json.loads(first.joinpath("manifest.json").read_text())
     assert manifest["device"] == "cpu" and manifest["precision"] == "torch.float64"
     assert manifest["threads"] == 1 and manifest["deterministic_algorithms"]

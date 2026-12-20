@@ -2,6 +2,8 @@
 import torch
 
 from .svd_codec import validate_matrix
+from .stability import (MEASUREMENT_SCHEMA_VERSION, checked_norm, classify_relative,
+                        reference_tolerance, tensor_fingerprint)
 
 EPS = torch.finfo(torch.float64).eps
 
@@ -67,14 +69,32 @@ def functional_metrics(original: torch.Tensor, recovered: torch.Tensor, inputs: 
             or not bool(torch.isfinite(inputs).all())):
         raise ValueError("inputs must be finite CPU float64 columns with matching dimension")
     if inputs.shape[1] == 0:
-        return {"input_count": 0, "per_input_absolute_errors": [], "absolute_functional_error": None,
-                "relative_functional_error": None, "relative_error_status": "empty_population"}
+        return {"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION,
+                "input_count": 0, "per_input_absolute_errors": [], "absolute_functional_error": None,
+                "reference_output_norm": None, "input_frobenius_norm": None,
+                "operator_frobenius_norm": None, "reference_tolerance": None,
+                "raw_relative_functional_error": None, "relative_functional_error": None,
+                "relative_error_status": "empty_population", "relative_error_eligible": False,
+                "operator_sha256": tensor_fingerprint(original),
+                "input_sha256": tensor_fingerprint(inputs), "reference_output_sha256": None,
+                "reconstructed_output_sha256": None}
     outputs = original @ inputs
-    difference = outputs - recovered @ inputs
-    errors = torch.linalg.vector_norm(difference, dim=0)
-    error = float(torch.linalg.matrix_norm(difference, ord="fro"))
-    reference = float(torch.linalg.matrix_norm(outputs, ord="fro"))
-    relative, status = relative_error(error, reference)
-    return {"input_count": inputs.shape[1], "per_input_absolute_errors": errors.tolist(),
-            "absolute_functional_error": error, "relative_functional_error": relative,
-            "relative_error_status": status}
+    reconstructed_outputs = recovered @ inputs
+    difference = outputs - reconstructed_outputs
+    # Validate outputs separately: subtraction must not mask an invalid intermediate.
+    if not bool(torch.isfinite(outputs).all()) or not bool(torch.isfinite(reconstructed_outputs).all()):
+        raise FloatingPointError("nonfinite functional output")
+    errors = checked_norm(difference, dim=0)
+    error = float(checked_norm(difference))
+    reference = float(checked_norm(outputs))
+    operator_norm = float(checked_norm(original))
+    input_norm = float(checked_norm(inputs))
+    tolerance = reference_tolerance(operator_norm, input_norm, *original.shape)
+    return {"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION,
+            "input_count": inputs.shape[1], "per_input_absolute_errors": errors.tolist(),
+            "absolute_functional_error": error, "reference_output_norm": reference,
+            "input_frobenius_norm": input_norm, "operator_frobenius_norm": operator_norm,
+            "reference_tolerance": tolerance, **classify_relative(error, reference, tolerance),
+            "operator_sha256": tensor_fingerprint(original), "input_sha256": tensor_fingerprint(inputs),
+            "reference_output_sha256": tensor_fingerprint(outputs),
+            "reconstructed_output_sha256": tensor_fingerprint(reconstructed_outputs)}

@@ -1,10 +1,14 @@
 # CONN-005-002 execution protocol
 
-Version 1 specifies a deterministic analytical baseline; it is not an independently
+The baseline specifies a deterministic analytical study; it is not an independently
 timestamped preregistration. Python 3.11, CPU float64, one intra-operation Torch thread,
 and deterministic algorithms are required. Prior Torch thread/determinism settings are
 restored after execution. Inter-operation threads are recorded without global alteration.
 Configuration seed 42 is recorded only; no RNG is used by fixtures or decoder.
+CONN-005-002-A retains the experiment identity and numerical baseline but adds explicit
+functional/threshold measurement schema 2 and numerical stability policy 1. Legacy
+runs without the schema field are read as schema 1 only with the recognized legacy
+table contract. No old configuration or result is rewritten.
 
 ## Fixture population
 
@@ -46,8 +50,11 @@ Threshold summaries label them diagnostic rather than minima for a fixed populat
 For fixed populations, choose the least total representation bytes among observed
 ranks meeting the aggregate relative functional tolerance. Distinguish exhaustive
 rank enumeration from sampled-rank minima; neither is a universal encoding minimum.
-Near-zero source outputs can make relative errors sensitive, so absolute errors and
-denominator-status fields must also be inspected.
+Near-zero source outputs can make relative errors sensitive. Schema 2 records the
+reference norm and tolerance directly, preserves raw ratios, and excludes zero/near-zero
+and empty populations from relative decisions. No eligible rows means
+`no_eligible_measurements`, no minimum, and `threshold_met=false`; eligible failures
+are `not_met`. Eligible successes are `met`. Exact absolute recovery remains separate.
 
 ## Mandatory controls and validation
 
@@ -68,7 +75,7 @@ rounded to theoretical zero.
 
 Each invocation creates a UTC timestamp plus UUID run directory. It contains the
 unchanged input config, manifest, four CSV tables, validation, summary, report,
-checksum manifest, and five PNG figures when plots are enabled. CSV/JSON/Markdown
+checksum manifest, `stability_breakdowns.json`, and six PNG figures when plots are enabled. CSV/JSON/Markdown
 outputs are mandatory; plots can be disabled only for small verification runs.
 
 The manifest records branch/commit and full working-tree status, hashes of new source,
@@ -84,6 +91,16 @@ Complete tables retain every case. Family colors are consistent across plots.
 Symlog error axes use a linear region of 1e-14 and preserve zeros; undefined quantities
 are omitted and negative storage savings remain visible. Plots are explanatory subsets,
 not pooled estimates or independent statistical evidence.
+The two functional baseline plots show eligible ratios only and say so in their titles.
+The additional stability figure displays all positive-reference raw ratios, distinguishing
+near-zero exclusions, plus counts for exact zeros and empty populations. Raw unfavorable
+values are preserved in tables and the diagnostic plot.
+
+The manifest additionally records policy/schema versions, formula, safety factor,
+epsilon, and environment thread settings. Ten new numerical controls cover zero and
+near-zero references, small/large scales, the seven reported null-space cases, adjacent
+representable boundary values, genuine weak signals, fixed versus SVD probes, and
+49 operator/input scale pairs. See [policy freeze](relative_error_stability.md).
 
 ## Independent verification
 
@@ -104,3 +121,9 @@ environment manifests across systems. Investigate discrepancies; do not relax to
 solely to obtain passes. Fresh local repeated runs test repeatability, not Ubuntu
 reproduction. No population inference or uncertainty interval is justified by these
 fixed fixtures. Training, recursive cycles, quantization, and custom recovery are out of scope.
+
+Corrected Ubuntu execution is pending until new evidence exists. The user's original
+Ubuntu evidence is context, not execution performed by this correction task. Follow
+the [exact handoff and comparison procedure](cross_platform_validation.md). Do not use
+an unexplained large relative delta on a near-zero denominator as a reproduction failure,
+and do not silently treat different SVD-derived probe arrays as the same population.

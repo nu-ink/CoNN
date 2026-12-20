@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -22,6 +23,8 @@ from ..core.fixtures import FAMILIES, compatible_families, input_populations, ma
 from ..core.information_budget import information_budget
 from ..core.metrics import EPS, error_tolerance, functional_metrics, numerical_metrics
 from ..core.svd_codec import decode, deserialize, encode, serialize
+from ..core.stability import MEASUREMENT_SCHEMA_VERSION, stability_policy, validate_functional_record
+from .stability_reporting import breakdowns, diagnostic_figure, stability_controls, stability_summary
 
 PACKAGE = Path(__file__).resolve().parents[1]
 REPOSITORY = PACKAGE.parent
@@ -51,8 +54,10 @@ def load_config(path: Path) -> tuple[dict, bytes]:
     data = path.read_bytes()
     cfg = yaml.safe_load(data)
     if not isinstance(cfg, dict) or set(cfg) != {"experiment", "runtime", "svd", "matrix_shapes",
-                                                   "retention", "functional_error_thresholds", "output"}:
+                                                   "retention", "functional_error_thresholds", "output", "numerical_stability"}:
         raise ValueError("configuration keys do not match baseline schema")
+    if json.dumps(cfg["numerical_stability"], sort_keys=True, allow_nan=False) != json.dumps(stability_policy(), sort_keys=True):
+        raise ValueError("configuration must select the frozen numerical stability policy exactly")
     if (cfg["experiment"] != {"id": "CONN-005-002", "name": "svd_reference_baseline", "version": 1}
             or type(cfg["experiment"]["version"]) is not int):
         raise ValueError("unsupported experiment identity")
@@ -149,7 +154,15 @@ def analytical_controls() -> dict:
 def threshold_rows(functional: list[dict], budgets: list[dict], cfg: dict) -> list[dict]:
     by_case = {}
     sizes = {(b["case_id"], b["retained_rank"]): b["total_retained_bytes"] for b in budgets}
+    if len(sizes) != len(budgets):
+        raise ValueError("duplicate information-budget keys")
+    seen = set()
     for row in functional:
+        validate_functional_record(row)
+        key = (row["case_id"], row["retained_rank"], row["population"])
+        if key in seen:
+            raise ValueError("duplicate functional measurement")
+        seen.add(key)
         by_case.setdefault((row["case_id"], row["population"]), []).append(row)
     result = []
     for (case, population), rows in by_case.items():
@@ -157,21 +170,27 @@ def threshold_rows(functional: list[dict], budgets: list[dict], cfg: dict) -> li
         p = min(rows[0]["rows"], rows[0]["columns"])
         exhaustive = {r["retained_rank"] for r in rows} == set(range(p + 1))
         for threshold in cfg["functional_error_thresholds"]:
-            eligible = [r for r in rows if r["relative_error_status"] != "empty_population"
-                        and r["relative_functional_error"] is not None
-                        and r["relative_functional_error"] <= threshold]
-            best = min(eligible, key=lambda r: sizes[case, r["retained_rank"]]) if eligible else None
+            eligible = [r for r in rows if r["relative_error_eligible"]]
+            qualifying = [r for r in eligible if r["relative_functional_error"] <= threshold]
+            best = min(qualifying, key=lambda r: sizes[case, r["retained_rank"]]) if qualifying else None
+            counts = Counter(r["relative_error_status"] for r in rows)
             # Retained/discarded populations change with k; never call their comparison
             # a minimum for a single fixed population.
             changing = population in ("retained_right_directions", "discarded_reduced_right_directions")
-            result.append({"case_id": case, "population": population, "relative_error_threshold": threshold,
+            result.append({"measurement_schema_version": MEASUREMENT_SCHEMA_VERSION,
+                           "case_id": case, "population": population, "relative_error_threshold": threshold,
                            "minimum_observed_retained_rank": best["retained_rank"] if best else None,
                            "minimum_observed_total_bytes": sizes[case, best["retained_rank"]] if best else None,
                            "all_integer_ranks_evaluated": exhaustive,
                            "population_changes_with_rank": changing,
                            "minimum_scope": "diagnostic_rank_dependent_population" if changing else (
                                "all_ranks_of_this_svd_encoding" if exhaustive else "sampled_ranks_of_this_svd_encoding"),
-                           "criterion": "aggregate_relative_functional_error", "threshold_met": best is not None})
+                           "criterion": "aggregate_relative_functional_error", "threshold_met": best is not None,
+                           "eligible_measurement_count": len(eligible), "excluded_measurement_count": len(rows) - len(eligible),
+                           "near_zero_reference_count": counts["near_zero_reference"],
+                           "zero_reference_count": counts["zero_reference_exact"] + counts["zero_reference_nonzero_error"],
+                           "empty_population_count": counts["empty_population"],
+                           "threshold_evaluation_status": "met" if best else "not_met" if eligible else "no_eligible_measurements"})
     return result
 
 
@@ -223,6 +242,8 @@ def make_figures(run: Path, matrices: list[dict], budgets: list[dict], functions
             ax.set_yscale("symlog", linthresh=1e-14)
         if ykind == "reduction":
             ax.axhline(0, color="black", lw=.8)
+        if ykind == "functional":
+            title += "\nEligible ratios only; all raw ratios in stability diagnostic"
         ax.set(title=title, xlabel=xlabel, ylabel=ylabel)
         ax.grid(True, alpha=.25)
         ax.legend(fontsize=7, loc="center left", bbox_to_anchor=(1.01, .5))
@@ -245,7 +266,7 @@ def verify_artifacts(run: Path) -> int:
         if sha(target.read_bytes()) != expected:
             raise ValueError(f"artifact checksum mismatch: {name}")
         listed.add(name)
-    actual = {p.relative_to(run).as_posix() for p in run.rglob("*") if p.is_file() and p.name != "checksums.sha256"}
+    actual = {p.relative_to(run).as_posix() for p in run.rglob("*") if p.is_file() and p != run / "checksums.sha256"}
     if listed != actual:
         raise ValueError("checksum manifest does not cover every artifact")
     return len(listed)
@@ -270,6 +291,7 @@ def run_baseline(config_path: Path, output_root: Path | None = None) -> Path:
         torch.set_num_threads(1)
         torch.use_deterministic_algorithms(True)
         controls = analytical_controls()
+        numerical_controls = stability_controls()
         matrices, functions, budgets = [], [], []
         monotonic_passes = 0
         for dimensions in cfg["matrix_shapes"]:
@@ -299,18 +321,26 @@ def run_baseline(config_path: Path, output_root: Path | None = None) -> Path:
         write_csv(run / "functional_metrics.csv", functions)
         write_csv(run / "information_budget.csv", budgets)
         write_csv(run / "threshold_summary.csv", thresholds)
-        validation = {"analytical_controls": controls, "matrix_measurements_checked": len(matrices),
+        validation = {"analytical_controls": controls, "numerical_stability_controls": numerical_controls,
+                      "measurement_schema_version": MEASUREMENT_SCHEMA_VERSION,
+                      "matrix_measurements_checked": len(matrices),
                       "frobenius_identities_passed": sum(r["frobenius_identity_passed"] for r in matrices),
                       "spectral_identities_passed": sum(r["spectral_identity_passed"] for r in matrices),
                       "monotonic_case_checks_passed": monotonic_passes, "all_passed": True,
                       "error_tolerance_policy": "64*float64_eps*max(m,n)*||A||F; zero for zero operator",
                       "rank_tolerance_policy": "8*float64_eps*max(m,n)*sigma1(A); same threshold for A and recovered"}
         write_json(run / "validation.json", validation)
+        write_json(run / "stability_breakdowns.json", breakdowns(functions))
         representative_cases = make_figures(run, matrices, budgets, functions) if cfg["output"]["plots"] else []
+        if cfg["output"]["plots"]:
+            diagnostic_figure(run, functions)
         source_hashes = {p.relative_to(REPOSITORY).as_posix(): sha(p.read_bytes())
                          for p in sorted(PACKAGE.rglob("*"))
                          if p.is_file() and p.suffix in (".py", ".md", ".yaml") and "results" not in p.relative_to(PACKAGE).parts}
-        manifest = {"experiment_id": cfg["experiment"]["id"], "run_id": run_id,
+        manifest = {"experiment_id": cfg["experiment"]["id"], "correction_task_id": "CONN-005-002-A", "run_id": run_id,
+                    "measurement_schema_version": MEASUREMENT_SCHEMA_VERSION,
+                    "numerical_stability_policy": stability_policy(), "float64_machine_epsilon": EPS,
+                    "reference_tolerance_formula": "64 * eps64 * max(m,n) * ||A||F * ||X||F",
                     "timestamp_utc": stamp.isoformat(), "git_branch": git("branch", "--show-current"),
                     "git_commit": git("rev-parse", "HEAD"),
                     "working_tree_status": git("status", "--porcelain=v1", "--untracked-files=all"),
@@ -337,7 +367,8 @@ def run_baseline(config_path: Path, output_root: Path | None = None) -> Path:
                    "storage_expansion_measurements": sum(b["storage_reduction_percent"] < 0 for b in budgets),
                    "storage_reduction_percent_range": [min(b["storage_reduction_percent"] for b in budgets), max(b["storage_reduction_percent"] for b in budgets)],
                    "maximum_full_retention_frobenius_error": max(r["frobenius_error"] for r in matrices if r["retained_rank"] == min(r["rows"], r["columns"])),
-                   "scope": "deterministic analytical CPU float64 baseline; no training, universal information bound, or independent Ubuntu verification"}
+                   "measurement_schema_version": MEASUREMENT_SCHEMA_VERSION, **stability_summary(functions),
+                   "scope": "deterministic analytical CPU float64 baseline; no training, universal information bound, or corrected independent Ubuntu verification"}
         write_json(run / "summary.json", summary)
         report = (f"# CONN-005-002 measured baseline\n\nRun: `{run_id}`.\n\n"
                   f"{monotonic_passes} matrix cases; {len(matrices)} rank measurements; {len(functions)} functional population measurements.\n\n"
@@ -353,14 +384,23 @@ def run_baseline(config_path: Path, output_root: Path | None = None) -> Path:
                   "Threshold summaries are minima within the sampled SVD encoding only. All ranks are evaluated when min(m,n)<=8. "
                   "Rank-dependent direction populations are diagnostics, not minima for a fixed population. "
                   "Zero-energy fractions and zero-rank ratios are undefined (blank CSV/JSON null). "
-                  "Relative zero-output error is zero only for exact zero output agreement, otherwise undefined.\n\n"
+                  "Schema 2 functional relative ratios are undefined for every zero/near-zero reference, including exact absolute recovery.\n\n"
                   "Plots show one identified representative per family; full tables include every case. "
                   "Error axes use symlog with linear threshold 1e-14, preserving exact zeros. Undefined quantities are omitted.\n\n"
                   "Basis-input relative functional error equals relative Frobenius error. Worst-case unit-input error equals spectral error. "
                   "These equalities are not independent scientific evidence. Metadata bytes and serialization framing are separate; "
                   "serialized comparisons use equivalent dense framing. Python object overhead and compute costs are not measured.\n\n"
                   "See validation.json for controls and policies, manifest.json for source/environment identity, "
-                  "and checksums.sha256 for artifact integrity. Independent Ubuntu verification remains outstanding.\n")
+                  "and checksums.sha256 for artifact integrity. Corrected independent Ubuntu verification remains outstanding.\n\n"
+                  "## Numerical stability policy and classifications\n\n"
+                  "Policy 1: tau=64*eps64*max(m,n)*||A||F*||X||F, inclusive near-zero boundary. "
+                  "Raw ratios and absolute errors remain available; only eligible ratios influence thresholds. "
+                  "This conservative normwise screen can exclude genuine weak signals; it does not prove exact zero.\n\n"
+                  + json.dumps(stability_summary(functions), indent=2, allow_nan=False)
+                  + "\n\nBreakdowns by family, shape, retained rank, population, classification, and safety-factor sensitivity "
+                  "are in stability_breakdowns.json. Eligible-only functional plots omit undefined ratios explicitly; "
+                  "reference_norm_vs_relative_error.png displays positive-reference raw ratios and excluded counts. "
+                  "The ten numerical stability controls, including all seven reported ranks, are in validation.json.\n")
         with (run / "report.md").open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(report)
         lines = [f"{sha(p.read_bytes())}  {p.relative_to(run).as_posix()}" for p in sorted(run.rglob("*")) if p.is_file()]

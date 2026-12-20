@@ -24,6 +24,17 @@ matrix_shapes:
 retention:
   rank_fractions: [0.00, 0.01, 0.05, 0.10, 0.20, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 1.00]
 functional_error_thresholds: [0.001, 0.01, 0.05, 0.10]
+numerical_stability:
+  policy_version: 1
+  reference_tolerance:
+    method: scale_aware_frobenius
+    safety_factor: 64
+    dtype: float64
+    boundary: inclusive
+  preserve_raw_relative_error: true
+  exclude_near_zero_from_relative_thresholds: true
+  record_reference_norm: true
+  record_reference_tolerance: true
 output:
   csv: true
   json: true

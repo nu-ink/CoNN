@@ -52,7 +52,9 @@ def test_zero_denominator_policies_and_empty_population():
     m = numerical_metrics(zero, zero, 0)
     assert m["rank_recovery_ratio"] is None and m["retained_spectral_energy"] is None
     assert m["relative_frobenius_error"] == 0 and m["rank_ratio_status"] == "zero_original_rank"
-    assert functional_metrics(zero, zero, eye)["relative_functional_error"] == 0
+    # Functional schema 2: exact absolute recovery does not define a 0/0 ratio.
+    exact = functional_metrics(zero, zero, eye)
+    assert exact["relative_functional_error"] is None and not exact["relative_error_eligible"]
     result = functional_metrics(zero, eye, eye)
     assert result["relative_functional_error"] is None and result["relative_error_status"] == "zero_reference_nonzero_error"
     result = functional_metrics(eye, eye, torch.empty((2, 0), dtype=torch.float64))
